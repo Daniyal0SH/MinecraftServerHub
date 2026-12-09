@@ -2,19 +2,24 @@ namespace MinecraftServerHub.Models;
 
 public sealed class ServerEntry
 {
-    public Guid Id { get; set; } = Guid.NewGuid();
-    public string Name { get; set; } = "My Server";
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "New server";
     public string Host { get; set; } = "localhost";
     public int Port { get; set; } = 25565;
-    public string Kind { get; set; } = "Java";
-    public string Group { get; set; } = "Personal";
-    public string Status { get; set; } = "Not checked";
+    public string Edition { get; set; } = "Java";
+    public string Description { get; set; } = "";
+    public string Country { get; set; } = "";
+    public string Version { get; set; } = "Unknown";
+    public string Motd { get; set; } = "";
     public int? OnlinePlayers { get; set; }
     public int? MaxPlayers { get; set; }
-    public string Version { get; set; } = "—";
-    public string Motd { get; set; } = "";
     public long? LatencyMs { get; set; }
+    public bool IsOnline { get; set; }
+    public bool IsFeatured { get; set; }
     public DateTime? LastChecked { get; set; }
+    public string Status => IsOnline ? "Online" : (LastChecked.HasValue ? "Offline" : "Not checked");
+    public string StatusLabel { get; set; } = "Not checked";
     public string Address => Port == 25565 ? Host : $"{Host}:{Port}";
-    public string PlayersText => OnlinePlayers.HasValue ? $"{OnlinePlayers}/{MaxPlayers?.ToString() ?? "?"}" : "—";
+    public string PlayersText => OnlinePlayers.HasValue && MaxPlayers.HasValue ? $"{OnlinePlayers}/{MaxPlayers}" : "—";
+    public string PingText => IsOnline && LatencyMs.HasValue ? $"{LatencyMs.Value} ms" : "—";
 }

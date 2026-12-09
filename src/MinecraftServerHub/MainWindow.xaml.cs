@@ -1,11 +1,11 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
-using System.Windows.Controls.Primitives;
 using Microsoft.Win32;
 using MinecraftServerHub.Models;
 using MinecraftServerHub.Services;
@@ -15,623 +15,619 @@ namespace MinecraftServerHub;
 
 public partial class MainWindow : Window
 {
-    private readonly JsonStore<List<ServerEntry>> _serverStore = new("servers.json");
-    private readonly JsonStore<List<Waypoint>> _waypointStore = new("waypoints.json");
-    private readonly JsonStore<AppSettings> _settingsStore = new("settings.json");
-    private readonly ObservableCollection<ServerEntry> _servers;
-    private readonly ObservableCollection<Waypoint> _waypoints;
+    private readonly LocalStore _store = new();
     private readonly MinecraftServerPinger _pinger = new();
-    private readonly GameDetector _gameDetector = new();
+    private readonly ObservableCollection<ServerEntry> _servers = new();
+    private readonly ObservableCollection<ResourceEntry> _resources = new();
     private readonly DispatcherTimer _monitorTimer = new();
-    private readonly DispatcherTimer _gameTimer = new();
+    private readonly DispatcherTimer _directoryTimer = new();
+    private readonly DispatcherTimer _toastTimer = new();
     private AppSettings _settings;
-    private GameProcessInfo _game = new();
-    private bool _isRefreshing;
+    private CentralApiClient _api;
     private string _currentPage = "Dashboard";
-    private int _cpsCount;
-    private readonly DispatcherTimer _cpsTimer = new();
-    private TextBlock? _cpsText;
-    private OverlayWindow? _overlay;
-    private TextBlock? _worldPathText;
-    private TextBlock? _worldSummaryText;
+    private string _resourceType = "schematic";
+    private DataGrid? _serverGrid;
+    private DataGrid? _resourceGrid;
+    private TextBlock? _serverDetails;
+    private bool _ready;
+    private bool _isRefreshing;
+    private bool _isLoadingResources;
 
     public MainWindow()
     {
         InitializeComponent();
-        _servers = new ObservableCollection<ServerEntry>(_serverStore.Load());
-        _waypoints = new ObservableCollection<Waypoint>(_waypointStore.Load());
-        _settings = _settingsStore.Load();
+        _settings = _store.LoadSettings();
+        _api = new CentralApiClient(_settings.ApiBaseUrl, _settings.AccessToken);
+        foreach (var server in _store.LoadServers()) _servers.Add(server);
+
+        _monitorTimer.Tick += async (_, _) => await RefreshServersAsync(false, false);
+        _directoryTimer.Interval = TimeSpan.FromMinutes(5);
+        _directoryTimer.Tick += async (_, _) => await RefreshServersAsync(false, true);
+        _toastTimer.Interval = TimeSpan.FromSeconds(4);
+        _toastTimer.Tick += (_, _) => { ToastBox.Visibility = Visibility.Collapsed; _toastTimer.Stop(); };
+
         BuildNavigation();
+        _ready = true;
+        ApplyLanguage();
         ShowPage("Dashboard");
-
-        _monitorTimer.Tick += async (_, _) => await RefreshAllServersAsync(false);
-        _gameTimer.Interval = TimeSpan.FromSeconds(4);
-        _gameTimer.Tick += async (_, _) => await RefreshGameStatusAsync();
-        _cpsTimer.Interval = TimeSpan.FromSeconds(1);
-        _cpsTimer.Tick += (_, _) =>
-        {
-            if (_cpsText != null) _cpsText.Text = $"{_cpsCount} CPS";
-            _cpsCount = 0;
-        };
+        ApplyMonitorInterval();
     }
 
-    private void Window_Loaded(object sender, RoutedEventArgs e)
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
-        ApplyMonitorSettings();
-        _gameTimer.Start();
-        _ = RefreshGameStatusAsync();
-        if (_settings.AutoMonitor && _servers.Count > 0) _ = RefreshAllServersAsync(false);
+        UpdateApiStatus(false);
+        _directoryTimer.Start();
+        await RefreshServersAsync(false, true);
     }
 
-    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    private void Window_Closing(object? sender, CancelEventArgs e)
     {
-        SaveAll();
-        _overlay?.Close();
+        _store.SaveServers(_servers);
+        _store.SaveSettings(_settings);
+        _api.Dispose();
     }
+
+    private string T(string key) => LocalizationService.T(key, _settings.Language);
 
     private void BuildNavigation()
     {
-        var sections = new (string Id, string Label)[]
+        NavigationPanel.Children.Clear();
+        var items = new (string Page, string Key, string Icon)[]
         {
-            ("Dashboard", "⌂   Dashboard"),
-            ("Game Connector", "◉   Game Connector"),
-            ("Cheat Tools", "✦   Cheat Tools"),
-            ("ESP & Radar", "◎   ESP & Radar"),
-            ("World Analyzer", "▦   World Analyzer"),
-            ("Coordinates", "⌖   Coordinates"),
-            ("HUD & Overlay", "▣   HUD & Overlay"),
-            ("Server Browser", "☷   Server Browser"),
-            ("Server Monitor", "◷   Server Monitor"),
-            ("Schematic Library", "▤   Schematic Library"),
-            ("Mods & Plugins", "⬡   Mods & Plugins"),
-            ("Profiles", "▣   Profiles"),
-            ("Settings", "⚙   Settings"),
-            ("Updater", "↻   Updater")
+            ("Dashboard", "dashboard", "\uE80F"),
+            ("Servers", "servers", "\uE774"),
+            ("Library", "library", "\uE8F1"),
+            ("Settings", "settings", "\uE713")
         };
 
-        foreach (var (id, label) in sections)
+        foreach (var item in items)
         {
             var button = new Button
             {
-                Content = label,
-                Tag = id,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(10, 2, 10, 2),
-                Padding = new Thickness(13, 10, 8, 10),
+                Tag = item.Page,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 3, 0, 3),
+                Padding = new Thickness(12, 12, 12, 12),
                 Background = Brushes.Transparent,
-                BorderBrush = Brushes.Transparent,
-                FontSize = 12
+                BorderBrush = Brushes.Transparent
             };
-            button.Click += Nav_Click;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(new TextBlock { Text = item.Icon, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 16, Foreground = new SolidColorBrush(Color.FromRgb(119, 178, 220)), Width = 27, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = T(item.Key), FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
+            button.Content = row;
+            button.Click += (_, _) => ShowPage(item.Page);
             NavigationPanel.Children.Add(button);
         }
     }
 
-    private void Nav_Click(object sender, RoutedEventArgs e)
+    private void ApplyLanguage()
     {
-        if (sender is Button button && button.Tag is string page) ShowPage(page);
+        RootGrid.FlowDirection = _settings.Language == "fa" ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        var selected = LanguageBox.Items.OfType<ComboBoxItem>().FirstOrDefault(x => string.Equals(x.Tag?.ToString(), _settings.Language, StringComparison.Ordinal));
+        if (selected != null) LanguageBox.SelectedItem = selected;
+        HeaderRefreshText.Text = T("refresh");
+        FooterLeft.Text = T("footer");
+        BuildNavigation();
+        ShowPage(_currentPage);
+    }
+
+    private void LanguageBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || LanguageBox.SelectedItem is not ComboBoxItem item || item.Tag is not string language) return;
+        if (_settings.Language == language) return;
+        _settings.Language = language;
+        _store.SaveSettings(_settings);
+        ApplyLanguage();
     }
 
     private void ShowPage(string page)
     {
         _currentPage = page;
-        PageTitle.Text = page;
-        PageSubtitle.Text = page switch
-        {
-            "Dashboard" => "Your Minecraft companion at a glance",
-            "Server Browser" => "Save servers and query their Java Edition status",
-            "Server Monitor" => "Live status checks on your saved server list",
-            "Game Connector" => "Detect the running Minecraft Java process",
-            "Coordinates" => "Save and organize your own waypoints",
-            "World Analyzer" => "Inspect basic file statistics of a local world save",
-            _ => "Tools and settings for your Minecraft setup"
-        };
-
+        PageTitle.Text = T(page.ToLowerInvariant());
+        PageSubtitle.Text = T(page switch { "Dashboard" => "dashboardSub", "Servers" => "serversSub", "Library" => "librarySub", _ => "settingsSub" });
         foreach (var child in NavigationPanel.Children.OfType<Button>())
         {
             var active = Equals(child.Tag, page);
-            child.Background = active ? new SolidColorBrush(Color.FromRgb(35, 69, 116)) : Brushes.Transparent;
-            child.BorderBrush = active ? new SolidColorBrush(Color.FromRgb(49, 100, 170)) : Brushes.Transparent;
+            child.Background = active ? new SolidColorBrush(Color.FromRgb(25, 55, 88)) : Brushes.Transparent;
+            child.BorderBrush = active ? new SolidColorBrush(Color.FromRgb(22, 138, 186)) : Brushes.Transparent;
         }
 
         ContentHost.Children.Clear();
-        ContentHost.Children.Add(page switch
+        _serverGrid = null;
+        _resourceGrid = null;
+        _serverDetails = null;
+        switch (page)
         {
-            "Dashboard" => BuildDashboard(),
-            "Game Connector" => BuildGameConnector(),
-            "Server Browser" => BuildServerBrowser(),
-            "Server Monitor" => BuildServerMonitor(),
-            "Cheat Tools" => BuildCheatTools(),
-            "ESP & Radar" => BuildConnectorNotice("ESP & Radar", "A standalone application cannot read Minecraft's live block/entity scene by itself. This module needs an explicit in-game data connector or a server-provided API. No fake radar or hidden-player scan is shown here."),
-            "World Analyzer" => BuildWorldAnalyzer(),
-            "Coordinates" => BuildWaypointsPage(),
-            "HUD & Overlay" => BuildOverlayPage(),
-            "Schematic Library" => BuildLocalLibraryPage("Schematics", "schematics"),
-            "Mods & Plugins" => BuildLocalLibraryPage("Mods & Plugins", "mods-plugins"),
-            "Profiles" => BuildProfilesPage(),
-            "Settings" => BuildSettingsPage(),
-            "Updater" => BuildConnectorNotice("Updater", "Automatic updates need a hosted release manifest and signed application packages. This local preview does not download or execute updates."),
-            _ => BuildDashboard()
-        });
+            case "Dashboard": ContentHost.Children.Add(BuildDashboard()); break;
+            case "Servers": ContentHost.Children.Add(BuildServersPage()); break;
+            case "Library": ContentHost.Children.Add(BuildLibraryPage()); _ = LoadResourcesAsync(); break;
+            case "Settings": ContentHost.Children.Add(BuildSettingsPage()); break;
+            default: ContentHost.Children.Add(BuildDashboard()); break;
+        }
     }
 
     private UIElement BuildDashboard()
     {
-        var root = new StackPanel { Margin = new Thickness(0, 6, 0, 20) };
-        var cards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 18) };
-        cards.Children.Add(CreateStatCard("MINECRAFT", _game.IsRunning ? "Running" : "Not detected", _game.IsRunning ? $"PID {_game.ProcessId} · {_game.MemoryMb:N0} MB" : "Open Minecraft Java Edition"));
-        cards.Children.Add(CreateStatCard("SAVED SERVERS", _servers.Count.ToString(), "Local server list"));
-        cards.Children.Add(CreateStatCard("ONLINE SERVERS", _servers.Count(s => s.Status == "Online").ToString(), "Last known status"));
-        root.Children.Add(cards);
+        var root = new StackPanel { Margin = new Thickness(0, 7, 0, 20) };
+        var hero = new Border { Background = new LinearGradientBrush(Color.FromRgb(16, 45, 78), Color.FromRgb(11, 25, 45), 0), BorderBrush = new SolidColorBrush(Color.FromRgb(36, 84, 124)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Padding = new Thickness(22), Margin = new Thickness(0, 0, 0, 17) };
+        var heroGrid = new Grid();
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+        var welcome = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        welcome.Children.Add(new TextBlock { Text = T("dashboard"), FontSize = 25, FontWeight = FontWeights.SemiBold });
+        welcome.Children.Add(new TextBlock { Text = T("centralNote"), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), MaxWidth = 730 });
+        welcome.Children.Add(new Button { Content = T("servers") + "  →", Style = (Style)FindResource("AccentButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 16, 0, 0), Padding = new Thickness(18, 9, 18, 9), Tag = "Servers" });
+        ((Button)welcome.Children[^1]).Click += (_, _) => ShowPage("Servers");
+        Grid.SetColumn(welcome, 0);
+        heroGrid.Children.Add(welcome);
+        var mark = new Border { Background = new SolidColorBrush(Color.FromArgb(35, 18, 185, 232)), CornerRadius = new CornerRadius(16), Padding = new Thickness(10), VerticalAlignment = VerticalAlignment.Center };
+        mark.Child = new Image { Source = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/AppIcon.png", UriKind.Absolute)), Width = 120, Height = 120, Stretch = Stretch.Uniform };
+        Grid.SetColumn(mark, 1);
+        heroGrid.Children.Add(mark);
+        hero.Child = heroGrid;
+        root.Children.Add(hero);
 
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var serverPanel = MakePanel("Your servers", "Checks use the public Java status protocol.");
-        var list = new DataGrid { ItemsSource = _servers, Height = 280, Margin = new Thickness(0, 10, 0, 0) };
-        list.Columns.Add(new DataGridTextColumn { Header = "Name", Binding = new System.Windows.Data.Binding("Name"), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        list.Columns.Add(new DataGridTextColumn { Header = "Address", Binding = new System.Windows.Data.Binding("Address"), Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) });
-        list.Columns.Add(new DataGridTextColumn { Header = "Status", Binding = new System.Windows.Data.Binding("Status"), Width = 90 });
-        WrapPanelContent(serverPanel, list);
-        Grid.SetColumn(serverPanel, 0);
-        row.Children.Add(serverPanel);
+        var stats = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 17) };
+        stats.Children.Add(StatCard(T("totalServers"), _servers.Count.ToString(), "\uE774"));
+        stats.Children.Add(StatCard(T("onlineServers"), _servers.Count(x => x.IsOnline).ToString(), "\uE73E"));
+        var lowest = _servers.Where(x => x.IsOnline && x.LatencyMs.HasValue).Select(x => x.LatencyMs!.Value).DefaultIfEmpty(-1).Min();
+        stats.Children.Add(StatCard(T("lowestPing"), lowest >= 0 ? $"{lowest} ms" : "—", "\uE895"));
+        root.Children.Add(stats);
 
-        var quick = MakePanel("Quick actions", "Jump into the most-used areas.");
-        var quickStack = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
-        quickStack.Children.Add(QuickButton("Open Server Browser", "Server Browser"));
-        quickStack.Children.Add(QuickButton("Manage Coordinates", "Coordinates"));
-        quickStack.Children.Add(QuickButton("Check Minecraft", "Game Connector"));
-        quickStack.Children.Add(QuickButton("Open Settings", "Settings"));
-        AddPanelBody(quick, quickStack);
-        Grid.SetColumn(quick, 1);
-        row.Children.Add(quick);
-        root.Children.Add(row);
-
-        var note = MakePanel("About this build", "Version 0.1.0");
-        AddPanelBody(note, new TextBlock
-        {
-            Text = "This is a standalone companion app. It detects the Minecraft Java process and queries server status. Live in-game coordinates, block breaking events, ESP and entity data require a separate, explicit connector; they are not inferred or fabricated by this app.",
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = (Brush)FindResource("MutedBrush"),
-            Margin = new Thickness(0, 12, 0, 2),
-            FontSize = 12
-        });
-        root.Children.Add(note);
-        return root;
-    }
-
-    private UIElement BuildGameConnector()
-    {
-        var root = new StackPanel();
-        var panel = MakePanel("Minecraft process", "Automatic detection runs every 4 seconds.");
-        var details = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
-        details.Children.Add(DetailRow("Status", _game.DisplayStatus));
-        details.Children.Add(DetailRow("Process", _game.ProcessName));
-        details.Children.Add(DetailRow("Process ID", _game.ProcessId?.ToString() ?? "—"));
-        details.Children.Add(DetailRow("Memory", _game.IsRunning ? $"{_game.MemoryMb:N0} MB" : "—"));
-        details.Children.Add(DetailRow("Started", _game.StartedAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—"));
-        details.Children.Add(DetailRow("Executable", string.IsNullOrWhiteSpace(_game.ExecutablePath) ? "—" : _game.ExecutablePath));
-        AddPanelBody(panel, details);
+        var panel = MakePanel(T("servers"), T("sortHint"));
+        var list = CreateServerGrid(270);
+        list.ItemsSource = _servers;
+        PanelBody(panel).Children.Add(list);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 0) };
+        var viewAll = MakeButton(T("servers"), "Servers");
+        actions.Children.Add(viewAll);
+        PanelBody(panel).Children.Add(actions);
         root.Children.Add(panel);
-        var button = Accent("Refresh detection");
-        button.HorizontalAlignment = HorizontalAlignment.Left;
-        button.Margin = new Thickness(0, 14, 0, 0);
-        button.Click += async (_, _) => await RefreshGameStatusAsync();
-        root.Children.Add(button);
-        root.Children.Add(InfoPanel("Connection scope", "The connector currently detects Java Edition processes only. It does not inject code, read process memory, alter gameplay or bypass server protections."));
+        root.Children.Add(InfoCard(T("joinNote")));
         return root;
     }
 
-    private UIElement BuildServerBrowser()
+    private UIElement BuildServersPage()
     {
-        var root = new DockPanel();
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
-        var add = Accent("+ Add server"); add.Margin = new Thickness(0, 0, 8, 0); add.Click += (_, _) => AddServer();
-        var edit = new Button { Content = "Edit selected", Margin = new Thickness(0, 0, 8, 0) }; edit.Click += (_, _) => EditSelectedServer();
-        var delete = new Button { Content = "Remove", Margin = new Thickness(0, 0, 8, 0) }; delete.Click += (_, _) => DeleteSelectedServer();
-        var refresh = new Button { Content = "Refresh all" }; refresh.Click += async (_, _) => await RefreshAllServersAsync(true);
-        toolbar.Children.Add(add); toolbar.Children.Add(edit); toolbar.Children.Add(delete); toolbar.Children.Add(refresh);
-        DockPanel.SetDock(toolbar, Dock.Top); root.Children.Add(toolbar);
+        var root = new StackPanel { Margin = new Thickness(0, 7, 0, 20) };
+        var intro = MakePanel(T("directory"), T("centralNote"));
+        var toolbar = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 13, 0, 10) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        var add = MakeButton("＋  " + T("addServer"), null, true);
+        add.Click += (_, _) => AddServer();
+        buttons.Children.Add(add);
+        var join = MakeButton("▶  " + T("join"));
+        join.Margin = new Thickness(8, 0, 0, 0);
+        join.Click += (_, _) => JoinSelectedServer();
+        buttons.Children.Add(join);
+        DockPanel.SetDock(buttons, Dock.Right);
+        toolbar.Children.Add(buttons);
+        var search = new TextBox { Width = 260, Height = 37, VerticalContentAlignment = VerticalAlignment.Center, ToolTip = T("search") };
+        search.TextChanged += (_, _) => FilterServerGrid(search.Text);
+        toolbar.Children.Add(search);
+        PanelBody(intro).Children.Add(toolbar);
 
-        var footer = new TextBlock { Text = "Java Edition · Default port 25565 · Status checks are read-only", Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 10, 0, 0), FontSize = 11 };
-        DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
-        var grid = CreateServerGrid();
-        root.Children.Add(grid);
+        _serverGrid = CreateServerGrid(430);
+        _serverGrid.ItemsSource = _servers;
+        _serverGrid.SelectionChanged += (_, _) => UpdateSelectedServerDetails();
+        PanelBody(intro).Children.Add(_serverGrid);
+        var detailsCard = MakePanel(T("server") + " · " + T("status"), T("sortHint"));
+        _serverDetails = new TextBlock { Text = T("noServers"), TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 10, 0, 0) };
+        PanelBody(detailsCard).Children.Add(_serverDetails);
+        root.Children.Add(intro);
+        root.Children.Add(detailsCard);
+        root.Children.Add(InfoCard(T("joinNote")));
         return root;
     }
 
-    private UIElement BuildServerMonitor()
+    private UIElement BuildLibraryPage()
     {
-        var root = new StackPanel();
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
-        var refresh = Accent("Check now"); refresh.Click += async (_, _) => await RefreshAllServersAsync(true);
-        var toggle = new Button { Content = _monitorTimer.IsEnabled ? "Pause monitoring" : "Resume monitoring", Margin = new Thickness(8, 0, 0, 0) };
-        toggle.Click += (_, _) =>
+        var root = new StackPanel { Margin = new Thickness(0, 7, 0, 20) };
+        var panel = MakePanel(T("library"), T("librarySub"));
+        var toolbar = new DockPanel { Margin = new Thickness(0, 13, 0, 12) };
+        var add = MakeButton("＋  " + T("addResource"), null, true);
+        add.Click += async (_, _) => await AddResourceAsync();
+        DockPanel.SetDock(add, Dock.Right);
+        toolbar.Children.Add(add);
+        var download = MakeButton("↓  " + T("download"));
+        download.Margin = new Thickness(0, 0, 8, 0);
+        download.Click += async (_, _) => await DownloadSelectedResourceAsync();
+        DockPanel.SetDock(download, Dock.Right);
+        toolbar.Children.Add(download);
+        var category = new ComboBox { Width = 180, Height = 36, Margin = new Thickness(0, 0, 10, 0), SelectedValuePath = "Tag" };
+        foreach (var type in new[] { "schematic", "resource_pack", "mod", "modpack" })
+            category.Items.Add(new ComboBoxItem { Content = LocalizationService.CategoryLabel(type, _settings.Language), Tag = type });
+        category.SelectedIndex = Array.IndexOf(new[] { "schematic", "resource_pack", "mod", "modpack" }, _resourceType);
+        category.SelectionChanged += async (_, _) =>
         {
-            if (_monitorTimer.IsEnabled) _monitorTimer.Stop(); else _monitorTimer.Start();
-            toggle.Content = _monitorTimer.IsEnabled ? "Pause monitoring" : "Resume monitoring";
-        };
-        toolbar.Children.Add(refresh); toolbar.Children.Add(toggle); root.Children.Add(toolbar);
-        root.Children.Add(CreateServerGrid());
-        root.Children.Add(InfoPanel("Monitoring interval", $"Automatic checks run every {_settings.MonitorIntervalSeconds} seconds. You can change the interval in Settings."));
-        return root;
-    }
-
-    private DataGrid CreateServerGrid()
-    {
-        var grid = new DataGrid { ItemsSource = _servers, MinHeight = 360, SelectionMode = DataGridSelectionMode.Single };
-        grid.Columns.Add(new DataGridTextColumn { Header = "Name", Binding = new System.Windows.Data.Binding("Name"), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Address", Binding = new System.Windows.Data.Binding("Address"), Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Status", Binding = new System.Windows.Data.Binding("Status"), Width = 105 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Players", Binding = new System.Windows.Data.Binding("PlayersText"), Width = 85 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Version", Binding = new System.Windows.Data.Binding("Version"), Width = 120 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Ping", Binding = new System.Windows.Data.Binding("LatencyMs") { StringFormat = "{0} ms" }, Width = 85 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Last checked", Binding = new System.Windows.Data.Binding("LastChecked") { StringFormat = "HH:mm:ss" }, Width = 110 });
-        return grid;
-    }
-
-    private UIElement BuildCheatTools()
-    {
-        var root = new StackPanel();
-        var note = InfoPanel("Fair-play tools", "This standalone build contains safe utilities. It does not include X-ray, hidden-base discovery, player tracking through walls or anti-cheat bypass features.");
-        root.Children.Add(note);
-        var cps = MakePanel("CPS click test", "Measure your clicks per second in this app.");
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        _cpsText = new TextBlock { Text = "0 CPS", FontSize = 26, FontWeight = FontWeights.SemiBold, Width = 140, VerticalAlignment = VerticalAlignment.Center };
-        var click = Accent("Click to test"); click.Click += (_, _) => _cpsCount++;
-        var reset = new Button { Content = "Reset", Margin = new Thickness(8, 0, 0, 0) }; reset.Click += (_, _) => { _cpsCount = 0; if (_cpsText != null) _cpsText.Text = "0 CPS"; };
-        line.Children.Add(_cpsText); line.Children.Add(click); line.Children.Add(reset);
-        AddPanelBody(cps, line); root.Children.Add(cps); _cpsTimer.Start();
-        root.Children.Add(InfoPanel("More utilities", "Waypoints and coordinate notes are available under Coordinates. A live HUD needs an approved game-data connector; this build will not guess the player's coordinates."));
-        return root;
-    }
-
-    private UIElement BuildWorldAnalyzer()
-    {
-        var root = new StackPanel();
-        var panel = MakePanel("Analyze a local world folder", "Select the level.dat file from a world you own or are authorized to inspect.");
-        var pathLine = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
-        var choose = Accent("Choose level.dat");
-        DockPanel.SetDock(choose, Dock.Right);
-        choose.Click += (_, _) => AnalyzeWorld();
-        pathLine.Children.Add(choose);
-        _worldPathText = new TextBlock { Text = "No world selected", Foreground = (Brush)FindResource("MutedBrush"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 14, 0) };
-        pathLine.Children.Add(_worldPathText);
-        AddPanelBody(panel, pathLine);
-        root.Children.Add(panel);
-
-        var results = MakePanel("World file summary", "The analyzer reads file names and sizes only; it does not modify world data.");
-        _worldSummaryText = new TextBlock { Text = "Choose a world to see its folder statistics.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 0), Foreground = (Brush)FindResource("MutedBrush") };
-        AddPanelBody(results, _worldSummaryText);
-        root.Children.Add(results);
-        return root;
-    }
-
-    private void AnalyzeWorld()
-    {
-        var dialog = new OpenFileDialog { Title = "Select level.dat from your Minecraft world", Filter = "Minecraft world metadata|level.dat|All files|*.*", CheckFileExists = true };
-        if (dialog.ShowDialog(this) != true) return;
-        var folder = Path.GetDirectoryName(dialog.FileName)!;
-        if (_worldPathText != null) _worldPathText.Text = folder;
-        if (_worldSummaryText == null) return;
-        _worldSummaryText.Text = "Analyzing folder…";
-        try
-        {
-            var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).ToList();
-            long bytes = 0;
-            foreach (var file in files) { try { bytes += new FileInfo(file).Length; } catch { } }
-            var regions = files.Count(f => Path.GetExtension(f).Equals(".mca", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(Path.GetFileName(Path.GetDirectoryName(f)), "region", StringComparison.OrdinalIgnoreCase));
-            var sizeText = bytes >= 1024L * 1024 * 1024 ? $"{bytes / 1024d / 1024 / 1024:N2} GB" : $"{bytes / 1024d / 1024:N1} MB";
-            _worldSummaryText.Text = $"World folder: {folder}\nTotal files: {files.Count:N0}\nRegion files: {regions:N0}\nTotal folder size: {sizeText}\n\nNo world files were changed.";
-            FooterStatus.Text = "World analysis complete";
-        }
-        catch (Exception ex) { _worldSummaryText.Text = "Could not read folder: " + ex.Message; }
-    }
-
-    private UIElement BuildWaypointsPage()
-    {
-        var root = new DockPanel();
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
-        var add = Accent("+ Add waypoint"); add.Click += (_, _) => AddWaypoint();
-        var copy = new Button { Content = "Copy coordinates", Margin = new Thickness(8, 0, 0, 0) }; copy.Click += (_, _) => CopySelectedWaypoint();
-        var remove = new Button { Content = "Remove", Margin = new Thickness(8, 0, 0, 0) }; remove.Click += (_, _) => RemoveSelectedWaypoint();
-        toolbar.Children.Add(add); toolbar.Children.Add(copy); toolbar.Children.Add(remove);
-        DockPanel.SetDock(toolbar, Dock.Top); root.Children.Add(toolbar);
-        var grid = new DataGrid { ItemsSource = _waypoints, MinHeight = 360 };
-        grid.Columns.Add(new DataGridTextColumn { Header = "Name", Binding = new System.Windows.Data.Binding("Name"), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Dimension", Binding = new System.Windows.Data.Binding("Dimension"), Width = 140 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "X", Binding = new System.Windows.Data.Binding("X"), Width = 90 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Y", Binding = new System.Windows.Data.Binding("Y"), Width = 90 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "Z", Binding = new System.Windows.Data.Binding("Z"), Width = 90 });
-        root.Children.Add(grid);
-        return root;
-    }
-
-    private UIElement BuildOverlayPage()
-    {
-        var root = new StackPanel();
-        root.Children.Add(InfoPanel("Desktop overlay preview", "This optional always-on-top mini-window shows only the connection state detected by this app. It does not draw ESP or inspect the game scene."));
-        var open = Accent(_overlay == null ? "Show floating overlay" : "Bring overlay to front");
-        open.HorizontalAlignment = HorizontalAlignment.Left; open.Margin = new Thickness(0, 12, 0, 0);
-        open.Click += (_, _) =>
-        {
-            if (_overlay == null || !_overlay.IsVisible)
+            if (category.SelectedItem is ComboBoxItem item && item.Tag is string type)
             {
-                _overlay = new OverlayWindow(() => _game.DisplayStatus);
-                _overlay.Closed += (_, _) => _overlay = null;
-                _overlay.Show();
+                _resourceType = type;
+                await LoadResourcesAsync();
             }
-            else _overlay.Activate();
         };
-        root.Children.Add(open);
-        return root;
-    }
+        toolbar.Children.Add(category);
+        var search = new TextBox { Width = 260, Height = 36, VerticalContentAlignment = VerticalAlignment.Center, ToolTip = T("searchLibrary") };
+        search.TextChanged += (_, _) => FilterResourceGrid(search.Text);
+        toolbar.Children.Add(search);
+        PanelBody(panel).Children.Add(toolbar);
 
-    private UIElement BuildLocalLibraryPage(string title, string folderName)
-    {
-        var root = new StackPanel();
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MinecraftServerHub", folderName);
-        Directory.CreateDirectory(folder);
-        var panel = MakePanel(title + " · Local folder", "Manage your own files locally. Online catalog and uploads need a hosted backend, which is not configured in this build.");
-        var path = new TextBlock { Text = folder, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 14, 0, 12) };
-        var open = Accent("Open folder"); open.HorizontalAlignment = HorizontalAlignment.Left;
-        open.Click += (_, _) => OpenInExplorer(folder);
-        var row = new StackPanel(); row.Children.Add(path); row.Children.Add(open); AddPanelBody(panel, row); root.Children.Add(panel);
-        return root;
-    }
-
-    private UIElement BuildProfilesPage()
-    {
-        var root = new StackPanel();
-        root.Children.Add(InfoPanel("Local profile support", "This preview stores one local server list, settings set and waypoint collection. Separate named profiles and cloud sync are planned for a later release."));
-        var button = new Button { Content = "Open application data folder", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 0) };
-        button.Click += (_, _) => OpenInExplorer(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MinecraftServerHub"));
-        root.Children.Add(button);
+        _resourceGrid = new DataGrid { Height = 445, Margin = new Thickness(0, 3, 0, 0), SelectionMode = DataGridSelectionMode.Single };
+        AddColumn(_resourceGrid, T("title"), "Title", 1.5);
+        AddColumn(_resourceGrid, T("type"), "TypeDisplay", 0.8);
+        AddColumn(_resourceGrid, T("author"), "Author", 0.9);
+        AddColumn(_resourceGrid, T("gameVersion"), "Version", 0.8);
+        AddColumn(_resourceGrid, T("file"), "FileName", 1.2);
+        _resourceGrid.ItemsSource = _resources;
+        PanelBody(panel).Children.Add(_resourceGrid);
+        root.Children.Add(panel);
         return root;
     }
 
     private UIElement BuildSettingsPage()
     {
-        var root = new StackPanel();
-        var panel = MakePanel("Monitoring settings", "These preferences are saved on this PC.");
-        var stack = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
-        stack.Children.Add(new TextBlock { Text = "Automatic monitor interval", Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 0, 0, 6) });
-        var interval = new ComboBox { Width = 180, HorizontalAlignment = HorizontalAlignment.Left, ItemsSource = new[] { "30 seconds", "60 seconds", "120 seconds", "300 seconds" }, SelectedItem = $"{_settings.MonitorIntervalSeconds} seconds" };
-        stack.Children.Add(interval);
-        var auto = new CheckBox { Content = "Start automatic monitoring when the app opens", IsChecked = _settings.AutoMonitor, Foreground = (Brush)FindResource("TextBrush"), Margin = new Thickness(0, 14, 0, 0) };
-        stack.Children.Add(auto);
-        var save = Accent("Save settings"); save.HorizontalAlignment = HorizontalAlignment.Left; save.Margin = new Thickness(0, 16, 0, 0);
+        var root = new StackPanel { Margin = new Thickness(0, 7, 0, 20) };
+        var apiPanel = MakePanel(T("directory"), T("apiHint"));
+        var apiUrl = Field(T("apiUrl"), _settings.ApiBaseUrl, out var apiText);
+        apiText.Text = _settings.ApiBaseUrl;
+        PanelBody(apiPanel).Children.Add(apiUrl);
+        var intervalPanel = Field(T("interval"), _settings.MonitorIntervalSeconds.ToString(), out var intervalText);
+        intervalPanel.Margin = new Thickness(0, 0, 0, 12);
+        PanelBody(apiPanel).Children.Add(intervalPanel);
+        var save = MakeButton(T("save"), null, true);
         save.Click += (_, _) =>
         {
-            var digits = new string((interval.SelectedItem?.ToString() ?? "60 seconds").Where(char.IsDigit).ToArray());
-            _settings.MonitorIntervalSeconds = int.TryParse(digits, out var seconds) ? seconds : 60;
-            _settings.AutoMonitor = auto.IsChecked == true;
-            _settingsStore.Save(_settings);
-            ApplyMonitorSettings();
-            FooterStatus.Text = "Settings saved";
-            MessageBox.Show(this, "Settings saved.", "Minecraft Server Hub", MessageBoxButton.OK, MessageBoxImage.Information);
+            _settings.ApiBaseUrl = apiText.Text.Trim();
+            if (int.TryParse(intervalText.Text, out var seconds)) _settings.MonitorIntervalSeconds = Math.Clamp(seconds, 15, 3600);
+            _api.Configure(_settings.ApiBaseUrl, _settings.AccessToken);
+            _store.SaveSettings(_settings);
+            ApplyMonitorInterval();
+            UpdateApiStatus(false);
+            ShowToast(T("settingsSaved"));
+            _ = RefreshServersAsync(false, true);
         };
-        stack.Children.Add(save);
-        AddPanelBody(panel, stack); root.Children.Add(panel);
-        root.Children.Add(InfoPanel("Data storage", "Servers, waypoints and settings are stored as JSON under %AppData%\\MinecraftServerHub. No account or cloud connection is required."));
+        PanelBody(apiPanel).Children.Add(save);
+        root.Children.Add(apiPanel);
+
+        var accountPanel = MakePanel(T("login"), T("accountSubtitle"));
+        var email = Field(T("email"), _settings.UserEmail, out var emailText);
+        PanelBody(accountPanel).Children.Add(email);
+        var passwordPanel = new Border { Background = Brushes.Transparent, Margin = new Thickness(0, 10, 0, 12) };
+        var passwordStack = new StackPanel();
+        passwordStack.Children.Add(new TextBlock { Text = T("password"), FontSize = 11, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 0, 0, 6) });
+        var passwordText = new PasswordBox { Height = 37, MaxWidth = 650, Padding = new Thickness(10, 8, 10, 8), Background = new SolidColorBrush(Color.FromRgb(11, 23, 41)), Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(42, 64, 93)) };
+        passwordStack.Children.Add(passwordText);
+        passwordPanel.Child = passwordStack;
+        PanelBody(accountPanel).Children.Add(passwordPanel);
+        var authButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        var login = MakeButton(T("login"), null, true);
+        login.Click += async (_, _) => await AuthenticateAsync(emailText.Text, passwordText.Password, false);
+        authButtons.Children.Add(login);
+        var register = MakeButton(T("register"));
+        register.Margin = new Thickness(8, 0, 0, 0);
+        register.Click += async (_, _) => await AuthenticateAsync(emailText.Text, passwordText.Password, true);
+        authButtons.Children.Add(register);
+        var logout = MakeButton(T("logout"));
+        logout.Margin = new Thickness(8, 0, 0, 0);
+        logout.Click += (_, _) =>
+        {
+            _settings.AccessToken = "";
+            _settings.UserEmail = "";
+            _store.SaveSettings(_settings);
+            _api.Configure(_settings.ApiBaseUrl, "");
+            emailText.Text = "";
+            ShowToast(T("ready"));
+        };
+        authButtons.Children.Add(logout);
+        PanelBody(accountPanel).Children.Add(authButtons);
+        if (!string.IsNullOrWhiteSpace(_settings.UserEmail)) PanelBody(accountPanel).Children.Add(new TextBlock { Text = "Signed in: " + _settings.UserEmail, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 12, 0, 0), FontSize = 11 });
+        root.Children.Add(accountPanel);
+
+        root.Children.Add(InfoCard(T("dbSecurityNote")));
         return root;
     }
 
-    private UIElement BuildConnectorNotice(string title, string message)
+    private DataGrid CreateServerGrid(double height)
     {
-        var root = new StackPanel();
-        root.Children.Add(InfoPanel(title, message));
-        return root;
+        var grid = new DataGrid { Height = height, Margin = new Thickness(0, 2, 0, 0), SelectionMode = DataGridSelectionMode.Single };
+        AddColumn(grid, T("server"), "Name", 1.15);
+        AddColumn(grid, T("address"), "Address", 1.2);
+        AddColumn(grid, T("status"), "StatusLabel", 0.7);
+        AddColumn(grid, T("ping"), "PingText", 0.65);
+        AddColumn(grid, T("players"), "PlayersText", 0.65);
+        AddColumn(grid, T("version"), "Version", 0.8);
+        return grid;
     }
 
-    private static void AddPanelBody(Border panel, UIElement body)
-    {
-        if (panel.Child is StackPanel stack) stack.Children.Add(body);
-        else panel.Child = body;
-    }
+    private static void AddColumn(DataGrid grid, string header, string path, double star)
+        => grid.Columns.Add(new DataGridTextColumn { Header = header, Binding = new System.Windows.Data.Binding(path), Width = new DataGridLength(star, DataGridLengthUnitType.Star) });
 
-    private Border CreateStatCard(string label, string value, string hint)
+    private Border StatCard(string label, string value, string glyph)
     {
-        var card = new Border { Background = (Brush)FindResource("PanelBrush"), BorderBrush = new SolidColorBrush(Color.FromRgb(39, 56, 81)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(18), Margin = new Thickness(0, 0, 12, 0) };
+        var card = new Border { Background = (Brush)FindResource("PanelBrush"), BorderBrush = new SolidColorBrush(Color.FromRgb(37, 59, 87)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(13), Padding = new Thickness(17), Margin = new Thickness(0, 0, 12, 0) };
         var stack = new StackPanel();
-        stack.Children.Add(new TextBlock { Text = label, FontSize = 10, Foreground = (Brush)FindResource("MutedBrush"), FontWeight = FontWeights.SemiBold });
-        stack.Children.Add(new TextBlock { Text = value, FontSize = 25, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 3) });
-        stack.Children.Add(new TextBlock { Text = hint, FontSize = 11, Foreground = (Brush)FindResource("MutedBrush"), TextWrapping = TextWrapping.Wrap });
-        card.Child = stack; return card;
+        stack.Children.Add(new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), Foreground = (Brush)FindResource("AccentBrush"), FontSize = 19 });
+        stack.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 9, 0, 0) });
+        stack.Children.Add(new TextBlock { Text = value, FontSize = 26, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 3, 0, 0) });
+        card.Child = stack;
+        return card;
     }
+
+    private static StackPanel PanelBody(Border panel) => (StackPanel)panel.Child;
 
     private Border MakePanel(string title, string subtitle)
     {
-        var border = new Border { Background = (Brush)FindResource("PanelBrush"), BorderBrush = new SolidColorBrush(Color.FromRgb(39, 56, 81)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(18), Margin = new Thickness(0, 0, 12, 14) };
+        var border = new Border { Background = (Brush)FindResource("PanelBrush"), BorderBrush = new SolidColorBrush(Color.FromRgb(35, 55, 80)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(18), Margin = new Thickness(0, 0, 0, 15) };
         var stack = new StackPanel();
         stack.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold });
         stack.Children.Add(new TextBlock { Text = subtitle, FontSize = 11, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap });
-        border.Child = stack; return border;
+        border.Child = stack;
+        return border;
     }
 
-    private Border InfoPanel(string title, string message)
+    private Border InfoCard(string message)
     {
-        var panel = MakePanel(title, message);
-        panel.Margin = new Thickness(0, 0, 0, 14);
+        var card = new Border { Background = new SolidColorBrush(Color.FromRgb(14, 34, 57)), BorderBrush = new SolidColorBrush(Color.FromRgb(32, 79, 116)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(11), Padding = new Thickness(15), Margin = new Thickness(0, 0, 0, 14) };
+        card.Child = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)FindResource("MutedBrush"), FontSize = 11 };
+        return card;
+    }
+
+    private Button MakeButton(string text, string? page = null, bool accent = false)
+    {
+        var buttonStyle = accent ? (Style)FindResource("AccentButton") : (Style)FindResource(typeof(Button));
+        var button = new Button { Content = text, Padding = new Thickness(14, 9, 14, 9), Style = buttonStyle };
+        if (page != null) button.Click += (_, _) => ShowPage(page);
+        return button;
+    }
+
+    private Border Field(string label, string value, out TextBox textBox)
+    {
+        var panel = new Border { Background = Brushes.Transparent, Margin = new Thickness(0, 10, 0, 12) };
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 0, 0, 6) });
+        textBox = new TextBox { Text = value, Height = 37, VerticalContentAlignment = VerticalAlignment.Center, MaxWidth = 650 };
+        stack.Children.Add(textBox);
+        panel.Child = stack;
         return panel;
     }
 
-    private UIElement WrapPanelContent(Border panel, UIElement content)
+    private void FilterServerGrid(string query)
     {
-        if (panel.Child is StackPanel stack) stack.Children.Add(content);
-        return panel;
+        if (_serverGrid == null) return;
+        var filtered = _servers.Where(s => string.IsNullOrWhiteSpace(query) || s.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || s.Host.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        _serverGrid.ItemsSource = filtered;
     }
 
-    private Button QuickButton(string text, string page)
+    private void FilterResourceGrid(string query)
     {
-        var button = new Button { Content = text + "   →", HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(12, 12, 12, 12) };
-        button.Click += (_, _) => ShowPage(page); return button;
+        if (_resourceGrid == null) return;
+        var filtered = _resources.Where(r => string.IsNullOrWhiteSpace(query) || r.Title.Contains(query, StringComparison.OrdinalIgnoreCase) || r.Author.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        _resourceGrid.ItemsSource = filtered;
     }
 
-    private StackPanel DetailRow(string label, string value)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-        row.Children.Add(new TextBlock { Text = label, Width = 125, Foreground = (Brush)FindResource("MutedBrush"), FontSize = 12 });
-        row.Children.Add(new TextBlock { Text = value, Foreground = (Brush)FindResource("TextBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap });
-        return row;
-    }
-
-    private Button Accent(string text) => new() { Content = text, Style = (Style)FindResource("AccentButton") };
-
-    private async Task RefreshGameStatusAsync()
-    {
-        var previous = _game;
-        _game = await _gameDetector.DetectAsync();
-        GameStatusText.Text = _game.DisplayStatus;
-        GameStatusDot.Fill = _game.IsRunning ? new SolidColorBrush(Color.FromRgb(34, 197, 94)) : new SolidColorBrush(Color.FromRgb(100, 116, 139));
-        if (_currentPage == "Dashboard" && (previous.IsRunning != _game.IsRunning || previous.ProcessId != _game.ProcessId)) ShowPage("Dashboard");
-        if (_overlay is { IsVisible: true }) _overlay.RefreshStatus();
-    }
-
-    private async Task RefreshAllServersAsync(bool showMessage)
+    private async Task RefreshServersAsync(bool showToast, bool reloadDirectory)
     {
         if (_isRefreshing) return;
-        if (_servers.Count == 0)
-        {
-            if (showMessage) MessageBox.Show(this, "Add a server first.", "Server Monitor", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
         _isRefreshing = true;
-        FooterStatus.Text = "Checking servers…";
+        FooterStatus.Text = T("checking");
         try
         {
-            using var gate = new SemaphoreSlim(5);
-            var tasks = _servers.ToList().Select(async server =>
+            var combined = _servers.GroupBy(x => x.Host.ToLowerInvariant() + ":" + x.Port, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            if (_api.IsConfigured && reloadDirectory)
             {
-                await gate.WaitAsync();
                 try
                 {
-                    var result = await _pinger.PingAsync(server);
-                    await Dispatcher.InvokeAsync(() =>
+                    var central = await _api.GetServersAsync();
+                    foreach (var server in central)
                     {
-                        var index = -1;
-                        for (var i = 0; i < _servers.Count; i++) if (_servers[i].Id == result.Id) { index = i; break; }
-                        if (index >= 0) _servers[index] = result;
-                    });
+                        var key = server.Host.ToLowerInvariant() + ":" + server.Port;
+                        if (combined.TryGetValue(key, out var local))
+                        {
+                            server.Id = local.Id;
+                            if (string.IsNullOrWhiteSpace(server.Name)) server.Name = local.Name;
+                        }
+                        combined[key] = server;
+                    }
+                    ApiStatusDot.Fill = new SolidColorBrush(Color.FromRgb(34, 197, 94));
+                    ApiStatusText.Text = T("connected");
                 }
+                catch
+                {
+                    UpdateApiStatus(false);
+                    if (showToast) ShowToast(T("apiUnavailable"));
+                }
+            }
+            else UpdateApiStatus(false);
+
+            var servers = combined.Values.ToList();
+            using var gate = new SemaphoreSlim(8);
+            var checks = servers.Select(async server =>
+            {
+                await gate.WaitAsync();
+                try { return await _pinger.PingAsync(server); }
                 finally { gate.Release(); }
             });
-            await Task.WhenAll(tasks);
-            SaveServers();
-            FooterStatus.Text = "Last checked " + DateTime.Now.ToString("HH:mm:ss");
+            var results = await Task.WhenAll(checks);
+            var sorted = results.OrderByDescending(x => x.IsOnline)
+                .ThenBy(x => x.IsOnline ? x.LatencyMs ?? long.MaxValue : long.MaxValue)
+                .ThenByDescending(x => x.OnlinePlayers ?? 0)
+                .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+            _servers.Clear();
+            foreach (var server in sorted)
+            {
+                server.StatusLabel = T(server.IsOnline ? "online" : "offline");
+                _servers.Add(server);
+            }
+            _store.SaveServers(_servers);
+            if (_serverGrid != null) _serverGrid.ItemsSource = _servers;
+            FooterStatus.Text = DateTime.Now.ToString("HH:mm:ss");
             if (_currentPage == "Dashboard") ShowPage("Dashboard");
-            if (showMessage) MessageBox.Show(this, "Server checks completed.", "Server Monitor", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (showToast) ShowToast(T("refresh") + " ✓");
         }
         catch (Exception ex)
         {
-            FooterStatus.Text = "Server check failed";
-            if (showMessage) MessageBox.Show(this, ex.Message, "Server Monitor", MessageBoxButton.OK, MessageBoxImage.Warning);
+            FooterStatus.Text = T("refreshFailed");
+            if (showToast) ShowToast(ex.Message);
         }
         finally { _isRefreshing = false; }
     }
 
+    private async Task LoadResourcesAsync()
+    {
+        if (_isLoadingResources) return;
+        _isLoadingResources = true;
+        try
+        {
+            _resources.Clear();
+            if (!_api.IsConfigured)
+            {
+                ShowToast(T("notConnected"));
+                return;
+            }
+            var items = await _api.GetResourcesAsync(_resourceType);
+            foreach (var item in items)
+            {
+                item.TypeDisplay = LocalizationService.CategoryLabel(item.Type, _settings.Language);
+                _resources.Add(item);
+            }
+            if (_resourceGrid != null) _resourceGrid.ItemsSource = _resources;
+            if (_resources.Count == 0) { FooterStatus.Text = T("noResources"); ShowToast(T("noResources")); }
+        }
+        catch { ShowToast(T("apiUnavailable")); }
+        finally { _isLoadingResources = false; }
+    }
+
+    private async Task AuthenticateAsync(string email, string password, bool register)
+    {
+        if (!_api.IsConfigured) { ShowToast(T("notConnected")); return; }
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(password)) { ShowToast(T("enterCredentials")); return; }
+        try
+        {
+            var token = await _api.LoginAsync(email.Trim(), password, register);
+            _settings.AccessToken = token;
+            _settings.UserEmail = email.Trim();
+            _api.Configure(_settings.ApiBaseUrl, token);
+            _store.SaveSettings(_settings);
+            ShowToast(T("loginOk"));
+        }
+        catch (Exception ex) { ShowToast(ex.Message); }
+    }
+
     private void AddServer()
     {
-        var dialog = new ServerEditorWindow { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Result == null) return;
-        _servers.Add(dialog.Result);
-        SaveServers();
-    }
-
-    private void EditSelectedServer()
-    {
-        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not ServerEntry selected)
+        var dialog = new ServerEditorDialog(_settings.Language) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Result is not { } server) return;
+        if (_servers.Any(x => x.Host.Equals(server.Host, StringComparison.OrdinalIgnoreCase) && x.Port == server.Port))
         {
-            MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowToast(T("duplicateServer"));
             return;
         }
-
-        var dialog = new ServerEditorWindow(selected) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Result == null) return;
-        var index = _servers.IndexOf(selected);
-        if (index >= 0) _servers[index] = dialog.Result;
-        SaveServers();
-        ShowPage("Server Browser");
+        _servers.Add(server);
+        _store.SaveServers(_servers);
+        if (_api.IsConfigured && _api.HasToken) _ = SubmitServerSuggestionAsync(server);
+        _ = RefreshServersAsync(false, false);
+        ShowToast(T("serverSaved"));
     }
 
-    private void DeleteSelectedServer()
+    private async Task SubmitServerSuggestionAsync(ServerEntry server)
     {
-        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not ServerEntry selected)
+        try { await _api.SubmitServerAsync(server); ShowToast(T("serverSubmitted")); }
+        catch (Exception ex) { ShowToast(ex.Message); }
+    }
+
+    private void JoinSelectedServer()
+    {
+        if (_serverGrid?.SelectedItem is not ServerEntry selected)
         {
-            MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowToast(T("selectServer"));
             return;
         }
-
-        if (MessageBox.Show(this, $"Remove {selected.Name}?", "Confirm", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        _servers.Remove(selected);
-        SaveServers();
-    }
-
-    private void AddWaypoint()
-    {
-        var dialog = new WaypointEditorWindow { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Result == null) return;
-        _waypoints.Add(dialog.Result);
-        SaveWaypoints();
-    }
-
-    private void CopySelectedWaypoint()
-    {
-        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not Waypoint selected)
+        try
         {
-            MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information);
+            var opened = JoinServerService.TryOpenLauncherAndCopy(selected);
+            ShowToast(opened ? T("copyJoin") : T("directJoinFallback"));
+        }
+        catch (Exception ex) { ShowToast(ex.Message); }
+    }
+
+    private async Task AddResourceAsync()
+    {
+        if (!_api.IsConfigured) { ShowToast(T("notConnected")); return; }
+        if (!_api.HasToken) { ShowToast(T("loginNeeded")); ShowPage("Settings"); return; }
+        var dialog = new ResourceUploadDialog(_settings.Language, _resourceType) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Result is not { } result) return;
+        try
+        {
+            FooterStatus.Text = T("uploading");
+            await _api.SubmitResourceAsync(result.Title, result.Type, result.Description, result.Version, result.FilePath);
+            await LoadResourcesAsync();
+            ShowToast(T("uploadOk"));
+        }
+        catch (Exception ex) { ShowToast(ex.Message); }
+        finally { FooterStatus.Text = T("ready"); }
+    }
+
+    private async Task DownloadSelectedResourceAsync()
+    {
+        if (_resourceGrid?.SelectedItem is not ResourceEntry selected)
+        {
+            ShowToast(T("selectResource"));
             return;
         }
-
-        Clipboard.SetText($"{selected.X} {selected.Y} {selected.Z}");
-        FooterStatus.Text = "Coordinates copied";
-    }
-
-    private void RemoveSelectedWaypoint()
-    {
-        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not Waypoint selected)
+        if (!_api.IsConfigured) { ShowToast(T("notConnected")); return; }
+        var dialog = new Microsoft.Win32.SaveFileDialog
         {
-            MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
-        _waypoints.Remove(selected);
-        SaveWaypoints();
-    }
-
-    private bool TryGetFirstDataGrid(out DataGrid grid)
-    {
-        if (ContentHost.Children.Count > 0 && ContentHost.Children[0] is DockPanel dock)
+            FileName = string.IsNullOrWhiteSpace(selected.FileName) ? selected.Title : selected.FileName,
+            Filter = "All files (*.*)|*.*",
+            AddExtension = false
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
         {
-            foreach (UIElement child in dock.Children)
-            {
-                if (child is DataGrid found)
-                {
-                    grid = found;
-                    return true;
-                }
-            }
+            FooterStatus.Text = T("download") + "...";
+            await _api.DownloadResourceAsync(selected, dialog.FileName);
+            ShowToast(T("download") + " ✓");
         }
-
-        grid = null!;
-        return false;
+        catch (Exception ex) { ShowToast(ex.Message); }
+        finally { FooterStatus.Text = T("ready"); }
     }
 
-    private void ApplyMonitorSettings()
+    private void UpdateSelectedServerDetails()
+    {
+        if (_serverGrid?.SelectedItem is not ServerEntry selected) return;
+        FooterStatus.Text = $"{selected.Name}  ·  {selected.Address}  ·  {selected.Status}  ·  {selected.PingText}";
+        if (_serverDetails != null)
+        {
+            var description = string.IsNullOrWhiteSpace(selected.Description) ? selected.Motd : selected.Description + (string.IsNullOrWhiteSpace(selected.Motd) ? "" : "\n" + selected.Motd);
+            _serverDetails.Text = $"{selected.Name}\n{selected.Address}\n{T("status")}: {(selected.IsOnline ? T("online") : T("offline"))}    {T("ping")}: {selected.PingText}    {T("players")}: {selected.PlayersText}    {T("version")}: {selected.Version}\n{description}";
+        }
+    }
+
+    private void UpdateApiStatus(bool connected)
+    {
+        ApiStatusDot.Fill = new SolidColorBrush(connected ? Color.FromRgb(34, 197, 94) : Color.FromRgb(245, 158, 11));
+        ApiStatusText.Text = connected ? T("connected") : (_api.IsConfigured ? T("notConnected") : T("localMode"));
+    }
+
+    private void ApplyMonitorInterval()
     {
         _monitorTimer.Stop();
-        _monitorTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(_settings.MonitorIntervalSeconds, 10, 3600));
-        if (_settings.AutoMonitor) _monitorTimer.Start();
+        _monitorTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(_settings.MonitorIntervalSeconds, 15, 3600));
+        _monitorTimer.Start();
     }
 
-    private void SaveServers() => _serverStore.Save(_servers.ToList());
-    private void SaveWaypoints() => _waypointStore.Save(_waypoints.ToList());
-    private void SaveAll() { SaveServers(); SaveWaypoints(); _settingsStore.Save(_settings); }
-
-    private static void OpenInExplorer(string path)
+    private void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(path);
-        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+        if (_currentPage == "Library") _ = LoadResourcesAsync();
+        else _ = RefreshServersAsync(true, true);
+    }
+
+    private void ShowToast(string message)
+    {
+        ToastText.Text = message;
+        ToastBox.Visibility = Visibility.Visible;
+        _toastTimer.Stop();
+        _toastTimer.Start();
     }
 }

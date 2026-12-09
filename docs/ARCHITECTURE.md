@@ -1,21 +1,38 @@
-# Architecture
+# Architecture — v0.2.0
 
-## Desktop application
+## Desktop
 
-- WPF on .NET 8, using XAML for the main shell and code-behind for this small preview.
-- Windows Management Instrumentation (`System.Management`) queries Java process command lines to identify known Minecraft launch entry points.
-- `MinecraftServerPinger` implements the Java Edition Server List Ping handshake and status response parsing. It does not authenticate or join a server.
-- `JsonStore<T>` persists local settings, servers and waypoints as JSON in the current Windows user's AppData directory.
-- Server checks run asynchronously with a concurrency limit so a slow server does not freeze the interface.
+- C# / WPF / .NET 10 for Windows 10/11 x64.
+- `LocalizationService` provides Persian, English and Turkish text. Persian changes the root flow direction to RTL.
+- `LocalStore` saves personal server entries and preferences under `%AppData%\MinecraftServerHub`.
+- The access token is protected with Windows DPAPI for the current Windows user.
+- `MinecraftServerPinger` uses Java Server List Ping (status only); it does not log in or inspect game memory. Bedrock status is not implemented in this release.
+- `CentralApiClient` communicates with the backend over HTTPS.
+- Server checks run with a concurrency limit and sort online servers by ascending latency; offline entries are moved below them.
 
-## Future connector boundary
+## Backend
 
-The standalone app and the game process are intentionally separate. A future connector should have a documented local IPC protocol, explicit user opt-in, versioned message schema, and a visible connected/disconnected state. It must not silently inject into the game or claim support for data that the game/server has not exposed.
+- PHP 8.2+ REST API.
+- MySQL 8+ stores users, server directory entries, resource records and moderation logs.
+- Passwords are hashed with PHP `password_hash`.
+- API access uses short-lived HMAC-SHA256 bearer tokens.
+- User-submitted servers and resources enter a pending state.
+- Upload files are stored outside the public web root using random storage names.
+- Only four resource types are accepted: schematic, resource_pack, mod and modpack.
 
-## Security principles
+## Data flow
 
-- No process-memory reading or writing.
-- No credential collection.
-- No automatic execution of downloaded JAR/EXE files.
-- No server-side scan or access beyond the standard status request.
-- World analysis is read-only and limited to basic filesystem metadata.
+1. The app requests approved servers from `GET /servers`.
+2. It merges the response with the current user's local list.
+3. It pings each Java server and sorts online servers by latency ascending; offline servers come last.
+4. A signed-in user can propose a server or upload a resource.
+5. A moderator approves or rejects the pending entry through the moderation API.
+6. Approved resources appear in the public library and can be downloaded.
+
+## Server discovery boundary
+
+There is no complete, trustworthy public index containing every Minecraft server. The app discovers entries in the central directory and measures their current status/latency from the user's computer. It does not port-scan the internet.
+
+## Join boundary
+
+The app can copy an address and open the launcher. The current version does not authenticate as the player or inject commands into an existing game. Fully automatic Java Quick Play requires a launcher/profile integration; the Java game argument is a launch-time argument.

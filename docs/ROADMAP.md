@@ -1,36 +1,19 @@
 # Roadmap
 
-## 0.1.0 preview (included)
+## 0.2.0 — directory and library foundation
+- [x] New logo and Windows application icon
+- [x] Persian / English / Turkish UI foundations
+- [x] Cheat, ESP, radar and world-scanning modules removed
+- [x] Java server status checks and ping ordering
+- [x] Central MySQL schema and PHP API starter
+- [x] Four resource categories and moderated upload/download API
+- [x] Toast notifications and settings page
 
-- [x] WPF desktop shell
-- [x] Minecraft Java process detection
-- [x] Java Server List Ping
-- [x] Local server list and periodic monitoring
-- [x] Waypoints and manual coordinate notes
-- [x] Basic local world-folder statistics
-- [x] Desktop status overlay
-- [x] Local resource folders
-
-## 0.2.x
-
-- [ ] Bedrock server status
-- [ ] Full Persian/English localization and RTL layout
-- [ ] Export/import of local server and waypoint data
-- [ ] Better filtering, sorting and history charts
-- [ ] More detailed local world metadata (read-only)
-
-## 0.3.x (requires an explicitly designed connector)
-
-- [ ] Opt-in local connector protocol
-- [ ] In-game coordinate telemetry where supported and permitted
-- [ ] Event telemetry such as block-break notifications in a user's own world or an authorized test environment
-- [ ] Compatible connector builds and capability negotiation
-
-## Online services (requires a backend)
-
-- [ ] User accounts and cloud sync
-- [ ] Moderated schematic/mod/plugin catalog
-- [ ] Upload review queue and versioned downloads
-- [ ] Signed release manifest and app updater
-
-A feature should be listed as supported only after its required protocol, backend or connector is implemented and tested.
+## Next
+- [ ] Run and verify a full Windows build in GitHub Actions
+- [ ] Deploy the PHP API and MySQL database to a real HTTPS host
+- [ ] Admin moderation screen inside the app
+- [ ] Server detail cards with optional icon/banner and region labels
+- [ ] Launcher integration for real automatic Java Quick Play
+- [ ] Install wizard and signed auto-updater
+- [ ] Bedrock status support as a separate protocol module

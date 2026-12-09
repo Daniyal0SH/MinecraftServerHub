@@ -2,7 +2,9 @@ namespace MinecraftServerHub.Models;
 
 public sealed class AppSettings
 {
+    public string Language { get; set; } = "fa";
+    public string ApiBaseUrl { get; set; } = "";
+    public string AccessToken { get; set; } = "";
+    public string UserEmail { get; set; } = "";
     public int MonitorIntervalSeconds { get; set; } = 60;
-    public string Language { get; set; } = "English";
-    public bool AutoMonitor { get; set; } = true;
 }

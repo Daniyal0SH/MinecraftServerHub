@@ -2,9 +2,7 @@ name: Build Windows EXE
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -15,15 +13,13 @@ jobs:
     name: Publish Windows x64
     runs-on: windows-latest
     steps:
-      - name: Get source code
+      - name: Checkout source
         uses: actions/checkout@v4
-
       - name: Install .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-
-      - name: Publish self-contained EXE
+      - name: Publish self-contained Windows app
         run: >-
           dotnet publish src/MinecraftServerHub/MinecraftServerHub.csproj
           --configuration Release
@@ -34,11 +30,10 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:DebugType=None
           -p:DebugSymbols=false
-
-      - name: Upload build artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MinecraftServerHub-win-x64
+          name: MinecraftServerHub-win-x64-v0.2.0
           path: publish/
           if-no-files-found: error
           retention-days: 14
