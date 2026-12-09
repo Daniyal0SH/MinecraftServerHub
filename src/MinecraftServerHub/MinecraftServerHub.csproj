@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MinecraftServerHub</AssemblyName>
     <RootNamespace>MinecraftServerHub</RootNamespace>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Description>Minecraft companion desktop application</Description>
   </PropertyGroup>
   <ItemGroup>

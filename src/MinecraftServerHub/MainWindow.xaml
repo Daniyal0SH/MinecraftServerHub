@@ -1,0 +1,62 @@
+<Window x:Class="MinecraftServerHub.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Minecraft Server Hub" Height="780" Width="1280" MinHeight="680" MinWidth="1050"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource BgBrush}"
+        Loaded="Window_Loaded" Closing="Window_Closing">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="226" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Border Grid.Column="0" Background="#0E192A" BorderBrush="#22314A" BorderThickness="0,0,1,0">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Top" Margin="18,22,18,16">
+                    <Border Width="42" Height="42" CornerRadius="12" Background="#2563EB" HorizontalAlignment="Left">
+                        <TextBlock Text="M" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock Text="MINECRAFT" FontSize="15" FontWeight="Bold" Margin="0,13,0,0" />
+                    <TextBlock Text="SERVER HUB" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="0,1,0,0" />
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Bottom" Margin="18,12,18,18">
+                    <Border Background="#15243A" CornerRadius="9" Padding="10">
+                        <StackPanel>
+                            <TextBlock Text="LOCAL BUILD" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                            <TextBlock Text="v0.1.2 · Preview" FontSize="12" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="NavigationPanel" />
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Column="1" Margin="26,20,26,22">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="66" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="28" />
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0">
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="PageTitle" Text="Dashboard" FontSize="23" FontWeight="SemiBold" />
+                    <TextBlock x:Name="PageSubtitle" Text="Your Minecraft companion at a glance" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,0" />
+                </StackPanel>
+                <Border HorizontalAlignment="Right" VerticalAlignment="Center" Background="#15243A" CornerRadius="18" Padding="12,8">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse x:Name="GameStatusDot" Width="8" Height="8" Fill="#64748B" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBlock x:Name="GameStatusText" Text="Minecraft not detected" FontSize="12" Foreground="#C7D3E5" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid x:Name="ContentHost" />
+            </ScrollViewer>
+            <Grid Grid.Row="2">
+                <TextBlock Text="Minecraft Server Hub · Standalone Windows companion" FontSize="10" Foreground="#6F829D" VerticalAlignment="Bottom" />
+                <TextBlock x:Name="FooterStatus" Text="Ready" FontSize="10" Foreground="#6F829D" HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,6 +1,6 @@
 # Minecraft Server Hub
 
-**Version:** 0.1.0 preview  
+**Version:** 0.1.2 preview  
 **Platform:** Windows 10/11, x64  
 **Framework:** .NET 10 WPF  
 **Project type:** Standalone Windows desktop application
@@ -36,7 +36,7 @@ The server browser currently supports **Java Edition status ping**. Bedrock stat
 ## Run from source
 
 1. Extract the ZIP.
-2. Install the .NET 8 SDK (or Visual Studio 2022 with .NET desktop development).
+2. Install the .NET 10 SDK (or Visual Studio 2022 with the .NET desktop development workload and .NET 10 SDK).
 3. Double-click `run.bat`, or open `MinecraftServerHub.sln` in Visual Studio and press **F5**.
 4. Open **Server Browser** → **Add server** and enter a name, host and port.
 5. Use **Refresh all** or enable automatic monitoring in **Settings**.
@@ -45,7 +45,7 @@ Default Java server port: `25565`.
 
 ## Build a standalone EXE
 
-On a Windows PC with the .NET 8 SDK installed, double-click `publish-win-x64.bat`. The self-contained output will be placed in:
+On a Windows PC with the .NET 10 SDK installed, double-click `publish-win-x64.bat`. The self-contained output will be placed in:
 
 `dist\win-x64\MinecraftServerHub.exe`
 

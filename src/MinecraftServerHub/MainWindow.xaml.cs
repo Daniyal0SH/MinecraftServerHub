@@ -541,45 +541,81 @@ public partial class MainWindow : Window
 
     private void EditSelectedServer()
     {
-        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not ServerEntry selected)
+        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not ServerEntry selected)
         {
-            MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information); return;
+            MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
         }
+
         var dialog = new ServerEditorWindow(selected) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.Result == null) return;
-        var index = _servers.IndexOf(selected); if (index >= 0) _servers[index] = dialog.Result;
-        SaveServers(); ShowPage("Server Browser");
+        var index = _servers.IndexOf(selected);
+        if (index >= 0) _servers[index] = dialog.Result;
+        SaveServers();
+        ShowPage("Server Browser");
     }
 
     private void DeleteSelectedServer()
     {
-        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not ServerEntry selected)
+        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not ServerEntry selected)
         {
-            MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information); return;
+            MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
         }
+
         if (MessageBox.Show(this, $"Remove {selected.Name}?", "Confirm", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        _servers.Remove(selected); SaveServers();
+        _servers.Remove(selected);
+        SaveServers();
     }
 
     private void AddWaypoint()
     {
         var dialog = new WaypointEditorWindow { Owner = this };
         if (dialog.ShowDialog() != true || dialog.Result == null) return;
-        _waypoints.Add(dialog.Result); SaveWaypoints();
+        _waypoints.Add(dialog.Result);
+        SaveWaypoints();
     }
 
     private void CopySelectedWaypoint()
     {
-        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not Waypoint selected)
-        { MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        Clipboard.SetText($"{selected.X} {selected.Y} {selected.Z}"); FooterStatus.Text = "Coordinates copied";
+        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not Waypoint selected)
+        {
+            MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        Clipboard.SetText($"{selected.X} {selected.Y} {selected.Z}");
+        FooterStatus.Text = "Coordinates copied";
     }
 
     private void RemoveSelectedWaypoint()
     {
-        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not Waypoint selected)
-        { MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        _waypoints.Remove(selected); SaveWaypoints();
+        if (!TryGetFirstDataGrid(out var grid) || grid.SelectedItem is not Waypoint selected)
+        {
+            MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        _waypoints.Remove(selected);
+        SaveWaypoints();
+    }
+
+    private bool TryGetFirstDataGrid(out DataGrid grid)
+    {
+        if (ContentHost.Children.Count > 0 && ContentHost.Children[0] is DockPanel dock)
+        {
+            foreach (UIElement child in dock.Children)
+            {
+                if (child is DataGrid found)
+                {
+                    grid = found;
+                    return true;
+                }
+            }
+        }
+
+        grid = null!;
+        return false;
     }
 
     private void ApplyMonitorSettings()
