@@ -321,7 +321,7 @@ public partial class MainWindow : Window
             long bytes = 0;
             foreach (var file in files) { try { bytes += new FileInfo(file).Length; } catch { } }
             var regions = files.Count(f => Path.GetExtension(f).Equals(".mca", StringComparison.OrdinalIgnoreCase) &&
-                Path.GetFileName(Path.GetDirectoryName(f)).Equals("region", StringComparison.OrdinalIgnoreCase));
+                string.Equals(Path.GetFileName(Path.GetDirectoryName(f)), "region", StringComparison.OrdinalIgnoreCase));
             var sizeText = bytes >= 1024L * 1024 * 1024 ? $"{bytes / 1024d / 1024 / 1024:N2} GB" : $"{bytes / 1024d / 1024:N1} MB";
             _worldSummaryText.Text = $"World folder: {folder}\nTotal files: {files.Count:N0}\nRegion files: {regions:N0}\nTotal folder size: {sizeText}\n\nNo world files were changed.";
             FooterStatus.Text = "World analysis complete";
@@ -541,7 +541,7 @@ public partial class MainWindow : Window
 
     private void EditSelectedServer()
     {
-        if (ContentHost.Children.FirstOrDefault() is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not ServerEntry selected)
+        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not ServerEntry selected)
         {
             MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information); return;
         }
@@ -553,7 +553,7 @@ public partial class MainWindow : Window
 
     private void DeleteSelectedServer()
     {
-        if (ContentHost.Children.FirstOrDefault() is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not ServerEntry selected)
+        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not ServerEntry selected)
         {
             MessageBox.Show(this, "Select a server row first.", "Server Browser", MessageBoxButton.OK, MessageBoxImage.Information); return;
         }
@@ -570,14 +570,14 @@ public partial class MainWindow : Window
 
     private void CopySelectedWaypoint()
     {
-        if (ContentHost.Children.FirstOrDefault() is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not Waypoint selected)
+        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not Waypoint selected)
         { MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         Clipboard.SetText($"{selected.X} {selected.Y} {selected.Z}"); FooterStatus.Text = "Coordinates copied";
     }
 
     private void RemoveSelectedWaypoint()
     {
-        if (ContentHost.Children.FirstOrDefault() is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not Waypoint selected)
+        if (ContentHost.Children.Count == 0 || ContentHost.Children[0] is not DockPanel dock || dock.Children.OfType<DataGrid>().FirstOrDefault() is not DataGrid grid || grid.SelectedItem is not Waypoint selected)
         { MessageBox.Show(this, "Select a waypoint first.", "Coordinates", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         _waypoints.Remove(selected); SaveWaypoints();
     }
